@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+#
+# plasma-always-floating-panel-patch -- keep KDE Plasma 6 panels floating unconditionally.
+#
+# Upstream binds Panel.qml's `touchingWindowDirect` to `visibleWindowsModel.count > 0`,
+# which drives `floatingnessTarget` to 0 whenever a window touches the panel, docking it
+# flush against the screen edge. Pinning that binding to `false` keeps the panel floating
+# no matter what is on screen.
+#
+# The patch is applied to a *copy* of the shell package under the user's data directory.
+# KPackage prefers $XDG_DATA_HOME over the system prefix, so the system files are never
+# touched and no root privileges are required. The trade-off is that the copy shadows the
+# entire package, so it must be refreshed from the system copy whenever Plasma is updated
+# -- see the systemd user unit shipped alongside this script.
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+set -euo pipefail
+
+readonly PROG=plasma-always-floating-panel-patch
+readonly PKG_ID=org.kde.plasma.desktop
+readonly QML_REL=contents/views/Panel.qml
+readonly STAMP=.plasma-always-floating-panel-patch
+readonly HOMEPAGE=https://github.com/illatillmods/plasma-always-floating-panel-patch
+
+# The upstream line we rewrite. If this ever stops matching, the patch is a no-op and the
+# script says so loudly rather than silently shipping a stale or half-patched package.
+readonly ANCHOR='property bool touchingWindowDirect: visibleWindowsModel.count > 0'
+readonly PATCHED='property bool touchingWindowDirect: false'
+
+readonly USER_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+readonly DEST="$USER_DATA_HOME/plasma/shells/$PKG_ID"
+readonly BIN_DIR="$HOME/.local/bin"
+readonly UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+readonly UNIT_NAME="$PROG.service"
+
+# Restart the shell after install/uninstall so the change is visible immediately.
+RESTART=1
+
+log()  { printf '%s: %s\n' "$PROG" "$*" >&2; }
+warn() { printf '%s: WARNING: %s\n' "$PROG" "$*" >&2; }
+die()  { printf '%s: ERROR: %s\n' "$PROG" "$*" >&2; exit 1; }
+
+usage() {
+	cat <<EOF
+$PROG -- keep KDE Plasma 6 panels floating unconditionally
+
+Usage: $PROG <command> [--no-restart]
+
+Commands:
+  install     Create the patched shell override and enable the refresh unit
+  refresh     Re-copy from the system package and re-apply the patch
+  uninstall   Remove the override and the refresh unit
+  status      Report what is currently installed
+  help        Show this message
+
+install and uninstall restart plasmashell so the change takes effect right away.
+Pass --no-restart to skip that and do it yourself:
+  systemctl --user restart plasma-plasmashell.service
+
+Home page: $HOMEPAGE
+EOF
+}
+
+# Locate the *system* copy of the shell package, skipping the user override.
+find_system_package() {
+	local dirs=() d resolved
+	IFS=: read -r -a dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+	dirs+=(/usr/share /usr/local/share)
+
+	for d in "${dirs[@]}"; do
+		[[ -n $d ]] || continue
+		resolved=$(readlink -f -- "$d" 2>/dev/null) || continue
+		[[ $resolved == "$(readlink -f -- "$USER_DATA_HOME" 2>/dev/null)" ]] && continue
+		if [[ -f "$resolved/plasma/shells/$PKG_ID/$QML_REL" ]]; then
+			printf '%s\n' "$resolved/plasma/shells/$PKG_ID"
+			return 0
+		fi
+	done
+	return 1
+}
+
+restart_shell() {
+	local unit=plasma-plasmashell.service
+	if [[ $RESTART -eq 0 ]]; then
+		log "not restarting; apply with: systemctl --user restart $unit"
+	elif command -v systemctl >/dev/null 2>&1 &&
+		systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+		log "restarting plasmashell..."
+		systemctl --user restart "$unit" ||
+			warn "restart failed; run it yourself: systemctl --user restart $unit"
+	else
+		log "plasmashell is not running under systemd; log out and back in to apply"
+	fi
+}
+
+is_patched() {
+	[[ -f "$DEST/$QML_REL" ]] && grep -Fq "$PATCHED" -- "$DEST/$QML_REL"
+}
+
+# Build a fresh patched copy and swap it into place. Returns 0 if the patch applied,
+# 1 if it could not (a clean unpatched copy is installed instead, never a stale one).
+build_override() {
+	local src staging old rc=0
+	src=$(find_system_package) || die "could not find the system $PKG_ID shell package"
+
+	staging="$DEST.new.$$"
+	old="$DEST.old.$$"
+	# shellcheck disable=SC2064
+	trap "rm -rf -- '$staging'" RETURN
+
+	rm -rf -- "$staging"
+	mkdir -p -- "$(dirname -- "$DEST")"
+	cp -a -- "$src" "$staging"
+	chmod -R u+w -- "$staging"
+
+	local qml="$staging/$QML_REL"
+	[[ -f $qml ]] || die "$QML_REL missing from $src -- refusing to install a broken override"
+
+	if grep -Fq "$ANCHOR" -- "$qml"; then
+		sed -i \
+			's|^\( *\)property bool touchingWindowDirect: visibleWindowsModel\.count > 0$|\1// Patched by plasma-always-floating-panel-patch -- see '"$HOMEPAGE"'\n\1// Upstream binds this to `visibleWindowsModel.count > 0`, which docks the panel\n\1// flush whenever a window touches it. Pinned false to keep floatingnessTarget at 1.\n\1property bool touchingWindowDirect: false|' \
+			-- "$qml"
+	fi
+
+	if ! grep -Fq "$PATCHED" -- "$qml"; then
+		rc=1
+		warn "the upstream anchor line no longer matches:"
+		warn "  $ANCHOR"
+		warn "installing a clean UNPATCHED override; panels will dock on maximize as usual."
+		warn "this usually means Plasma refactored Panel.qml -- please report it at:"
+		warn "  $HOMEPAGE/issues"
+	fi
+
+	printf '%s\n' \
+		"# Generated by $PROG. Do not edit; it is overwritten on every refresh." \
+		"source=$src" \
+		"patched=$([[ $rc -eq 0 ]] && echo yes || echo no)" \
+		>"$staging/$STAMP"
+
+	[[ -d $DEST ]] && mv -- "$DEST" "$old"
+	if ! mv -- "$staging" "$DEST"; then
+		[[ -d $old ]] && mv -- "$old" "$DEST"
+		die "failed to install the override"
+	fi
+	rm -rf -- "$old"
+
+	# Stale compiled QML can mask the change on the next start.
+	rm -rf -- "${XDG_CACHE_HOME:-$HOME/.cache}/plasmashell/qmlcache"
+
+	return $rc
+}
+
+cmd_install() {
+	if [[ -d $DEST && ! -f "$DEST/$STAMP" ]]; then
+		die "$DEST already exists and was not created by $PROG.
+Refusing to overwrite what looks like your own shell package.
+Move it aside first if you want to continue."
+	fi
+
+	local self target
+	self=$(readlink -f -- "${BASH_SOURCE[0]}")
+	target="$BIN_DIR/$PROG"
+	mkdir -p -- "$BIN_DIR"
+	if [[ $self != "$(readlink -f -- "$target" 2>/dev/null)" ]]; then
+		install -Dm755 -- "$self" "$target"
+		log "installed $target"
+	fi
+
+	build_override && log "patched override installed at $DEST" || true
+
+	mkdir -p -- "$UNIT_DIR"
+	cat >"$UNIT_DIR/$UNIT_NAME" <<EOF
+[Unit]
+Description=Re-apply the always-floating Plasma panel patch
+Documentation=$HOMEPAGE
+After=graphical-session-pre.target
+Before=plasma-plasmashell.service
+PartOf=graphical-session.target
+ConditionPathExists=$DEST
+
+[Service]
+Type=oneshot
+ExecStart=$target refresh
+
+[Install]
+WantedBy=plasma-workspace.target
+EOF
+
+	if ! command -v systemctl >/dev/null 2>&1; then
+		warn "systemctl not found; enable $UNIT_DIR/$UNIT_NAME yourself"
+	elif systemctl --user daemon-reload 2>/dev/null &&
+		systemctl --user enable "$UNIT_NAME" >/dev/null 2>&1; then
+		log "enabled $UNIT_NAME (re-applies the patch before plasmashell starts)"
+	else
+		warn "could not enable $UNIT_NAME -- no systemd user session?"
+		warn "the override is installed; enable it later with:"
+		warn "  systemctl --user enable $UNIT_NAME"
+	fi
+
+	restart_shell
+	log "done"
+}
+
+cmd_refresh() {
+	if [[ ! -d $DEST ]]; then
+		log "no override at $DEST; nothing to refresh (run '$PROG install' first)"
+		return 0
+	fi
+	build_override && log "refreshed $DEST" || true
+}
+
+cmd_uninstall() {
+	if command -v systemctl >/dev/null 2>&1 && [[ -f "$UNIT_DIR/$UNIT_NAME" ]]; then
+		systemctl --user disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
+	fi
+	rm -f -- "$UNIT_DIR/$UNIT_NAME"
+	command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload || true
+
+	if [[ -d $DEST && ! -f "$DEST/$STAMP" ]]; then
+		warn "$DEST was not created by $PROG; leaving it alone"
+	else
+		rm -rf -- "$DEST"
+		log "removed $DEST"
+	fi
+
+	rm -rf -- "${XDG_CACHE_HOME:-$HOME/.cache}/plasmashell/qmlcache"
+	rm -f -- "$BIN_DIR/$PROG"
+	restart_shell
+	log "done"
+}
+
+cmd_status() {
+	local src
+	if src=$(find_system_package); then
+		printf 'system package : %s\n' "$src"
+	else
+		printf 'system package : NOT FOUND\n'
+	fi
+
+	if [[ -d $DEST ]]; then
+		printf 'override       : %s\n' "$DEST"
+		printf 'patched        : %s\n' "$(is_patched && echo yes || echo 'no (panels will dock)')"
+		printf 'created by us  : %s\n' "$([[ -f "$DEST/$STAMP" ]] && echo yes || echo no)"
+	else
+		printf 'override       : not installed\n'
+	fi
+
+	if command -v systemctl >/dev/null 2>&1; then
+		local state
+		state=$(systemctl --user is-enabled "$UNIT_NAME" 2>/dev/null || true)
+		[[ -z $state || $state == not-found ]] && state='not enabled'
+		printf 'refresh unit   : %s\n' "$state"
+	fi
+
+	if command -v kpackagetool6 >/dev/null 2>&1; then
+		printf 'kpackage uses  : %s\n' \
+			"$(kpackagetool6 --type Plasma/Shell --show "$PKG_ID" 2>/dev/null | awk -F': *' '/Path/{print $2; exit}')"
+	fi
+}
+
+main() {
+	local cmd=${1-status} arg
+	[[ $# -gt 0 ]] && shift
+
+	for arg in "$@"; do
+		case $arg in
+		--no-restart) RESTART=0 ;;
+		*) usage >&2; die "unknown option: $arg" ;;
+		esac
+	done
+
+	case "$cmd" in
+	install) cmd_install ;;
+	refresh) cmd_refresh ;;
+	uninstall) cmd_uninstall ;;
+	status) cmd_status ;;
+	help | -h | --help) usage ;;
+	*) usage >&2; die "unknown command: $cmd" ;;
+	esac
+}
+
+main "$@"

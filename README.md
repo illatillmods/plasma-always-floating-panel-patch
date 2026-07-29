@@ -1,0 +1,90 @@
+# plasma-always-floating-panel-patch
+
+Keep KDE Plasma 6 panels floating **all the time**, including when a window is maximized.
+
+By default a floating Plasma panel only floats while nothing is behind it. The moment a window
+touches it, it animates flush against the screen edge — margins gone, corners square. This patch
+stops that.
+
+Upstream declined the feature: [bug 462838][bug] is *RESOLVED INTENTIONAL*, so there will not be
+a setting for it.
+
+## Install
+
+```sh
+git clone https://github.com/illatillmods/plasma-always-floating-panel-patch.git && ./plasma-always-floating-panel-patch/plasma-always-floating-panel-patch install
+```
+
+That patches, enables the update hook, and restarts the shell. **No root required.** The clone
+is disposable afterwards — the script installs itself to `~/.local/bin`.
+
+Your panel needs **Floating** already enabled (right-click panel → Show Panel Configuration).
+This changes *when* it floats, not *whether* it can.
+
+```sh
+plasma-always-floating-panel-patch status      # what's installed
+plasma-always-floating-panel-patch uninstall   # remove everything
+```
+
+## How it works
+
+Plasma's panel is QML on disk, not compiled code. One line in `contents/views/Panel.qml` drives
+the de-float:
+
+```diff
+-    property bool touchingWindowDirect: visibleWindowsModel.count > 0
++    property bool touchingWindowDirect: false
+```
+
+That property feeds `touchingWindow`, which the state machine below it uses to drive
+`floatingnessTarget` to `0`. Pinned to `false`, the panel stays floating.
+
+The patch is applied to a **copy** of the shell package in
+`~/.local/share/plasma/shells/org.kde.plasma.desktop/`. KPackage prefers `$XDG_DATA_HOME` over
+the system prefix, so the copy wins and `/usr` is never touched — which is why no root is needed.
+
+## Surviving Plasma updates
+
+The copy shadows the whole shell package, so it would go stale on the next Plasma release.
+`install` enables a systemd **user** unit, ordered before `plasma-plasmashell.service`, that
+re-copies from the system package and re-applies the patch at every session start. Since a new
+shell package only loads when `plasmashell` restarts, that is exactly the right moment.
+
+No systemd? Run `plasma-always-floating-panel-patch refresh` after a Plasma upgrade.
+
+If the patched line ever stops matching upstream, the script installs a clean **unpatched** copy
+and warns loudly rather than leaving a stale one behind — you lose the gap, not your desktop.
+`status` will show `patched: no`. Please [open an issue][issues] if that happens.
+
+## Caveats
+
+- It shadows the entire shell package (~60 files). The refresh unit keeps it in sync, but that
+  is a real maintenance surface.
+- Maximized windows now slide under the floating margin. The panel's strut only ever reserved
+  its thickness, not the margin — you just couldn't see it before.
+- Plasma warns that on X11 with an NVIDIA GPU, floating panels plus adaptive opacity hurt window
+  drag performance. That is upstream's warning about floating panels generally, not this patch.
+
+## Alternatives
+
+- **[Panel Colorizer][colorizer]** can *simulate* an always-floating panel by drawing a custom
+  background on a still-docked panel. Needs a widget in the panel and a C++ plugin, but is far
+  more configurable if you want broad panel theming.
+- **[tile-gaps][tilegaps]** adds gaps around every window so nothing ever touches the panel. It
+  works by side effect and imposes a tiling look on everything.
+
+This patch flips the real state machine instead of painting over it.
+
+## Tested on
+
+Plasma 6.7.3, Wayland, CachyOS. One machine, one version — not a support matrix. The mechanism
+is not distro-specific and should hold across Plasma 6.x; reports from other setups welcome.
+
+## License
+
+[GPL-2.0-or-later](LICENSE), matching `Panel.qml` upstream, from which the patched line derives.
+
+[bug]: https://bugs.kde.org/show_bug.cgi?id=462838
+[colorizer]: https://github.com/luisbocanegra/plasma-panel-colorizer
+[tilegaps]: https://github.com/nclarius/tile-gaps
+[issues]: https://github.com/illatillmods/plasma-always-floating-panel-patch/issues
