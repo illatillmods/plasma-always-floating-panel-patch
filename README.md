@@ -6,6 +6,10 @@ By default a floating Plasma panel only floats while nothing is behind it. The m
 touches it, it animates flush against the screen edge — margins gone, corners square. This patch
 stops that.
 
+It also makes maximized windows end exactly at the panel's edge. Plasma reserves only the panel's
+`thickness` but draws a floating panel offset inwards by the gap, so the panel overhangs the
+reserved area and covers the last few pixels of any maximized window. This lines the two up.
+
 Upstream declined the feature: [bug 462838][bug] is *RESOLVED INTENTIONAL*, so there will not be
 a setting for it.
 
@@ -17,6 +21,15 @@ git clone https://github.com/illatillmods/plasma-always-floating-panel-patch.git
 
 That patches, enables the update hook, and restarts the shell. **No root required.** The clone
 is disposable afterwards — the script installs itself to `~/.local/bin`.
+
+Because the floating gap is now carved out of the panel's own thickness, `thickness` describes
+the panel's whole footprint, gap included — so the visible bar starts out that much thinner. Add
+the gap back once (8px with the default theme) to get the exact size you had before, with the
+windows giving up those pixels instead:
+
+```sh
+qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'panels().forEach(function(p){ p.height += 8 })'
+```
 
 Your panel needs **Floating** already enabled (right-click panel → Show Panel Configuration).
 This changes *when* it floats, not *whether* it can.
@@ -39,6 +52,20 @@ the de-float:
 That property feeds `touchingWindow`, which the state machine below it uses to drive
 `floatingnessTarget` to `0`. Pinned to `false`, the panel stays floating.
 
+The alignment is the same file. The strut KWin reserves is `panel.thickness`, computed in C++ and
+not reachable from QML, so the panel's background is anchored to the screen-edge side and the gap
+is taken out of the drawn thickness instead of hanging over the reserved area:
+
+```diff
+-        y: root.bottomEdge ? root.fixedTopFloatingPadding + root.fixedBottomFloatingPadding * (1 - root.floatingness) : root.topFloatingPadding
++        y: root.bottomEdge ? root.fixedTopFloatingPadding + root.fixedBottomFloatingPadding : root.topFloatingPadding
+-        height: root.verticalPanel ? ... : panel.thickness
++        height: root.verticalPanel ? ... : panel.thickness - root.outerFloatingPadding
+```
+
+`outerFloatingPadding` is added by the patch and collapses to `0` when the panel is not floating,
+leaving the stock geometry untouched in that state. The applet area is adjusted to match.
+
 The patch is applied to a **copy** of the shell package in
 `~/.local/share/plasma/shells/org.kde.plasma.desktop/`. KPackage prefers `$XDG_DATA_HOME` over
 the system prefix, so the copy wins and `/usr` is never touched — which is why no root is needed.
@@ -60,8 +87,8 @@ and warns loudly rather than leaving a stale one behind — you lose the gap, no
 
 - It shadows the entire shell package (~60 files). The refresh unit keeps it in sync, but that
   is a real maintenance surface.
-- Maximized windows now slide under the floating margin. The panel's strut only ever reserved
-  its thickness, not the margin — you just couldn't see it before.
+- `thickness` changes meaning to include the floating gap, so the visible bar is `thickness - gap`
+  until you add the gap back (see Install).
 - Plasma warns that on X11 with an NVIDIA GPU, floating panels plus adaptive opacity hurt window
   drag performance. That is upstream's warning about floating panels generally, not this patch.
 

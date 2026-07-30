@@ -2,10 +2,19 @@
 #
 # plasma-always-floating-panel-patch -- keep KDE Plasma 6 panels floating unconditionally.
 #
-# Upstream binds Panel.qml's `touchingWindowDirect` to `visibleWindowsModel.count > 0`,
-# which drives `floatingnessTarget` to 0 whenever a window touches the panel, docking it
-# flush against the screen edge. Pinning that binding to `false` keeps the panel floating
-# no matter what is on screen.
+# Two edits to Panel.qml:
+#
+#  1. Upstream binds `touchingWindowDirect` to `visibleWindowsModel.count > 0`, which drives
+#     `floatingnessTarget` to 0 whenever a window touches the panel, docking it flush against
+#     the screen edge. Pinned to `false`, the panel keeps floating.
+#
+#  2. The strut KWin reserves for a panel is just its `thickness`, computed in C++, while a
+#     floating panel draws itself `thickness` tall offset inwards by the floating gap. The
+#     panel therefore overhangs the reserved area by that gap and covers the edge of any
+#     maximized window. Anchoring the background to the screen-edge side and taking the gap
+#     out of the drawn thickness instead lines the panel's inner edge up with the window edge.
+#     Consequence: the visible bar is `thickness - gap`, so `thickness` now describes the
+#     panel's whole footprint, gap included.
 #
 # The patch is applied to a *copy* of the shell package under the user's data directory.
 # KPackage prefers $XDG_DATA_HOME over the system prefix, so the system files are never
@@ -23,10 +32,11 @@ readonly QML_REL=contents/views/Panel.qml
 readonly STAMP=.plasma-always-floating-panel-patch
 readonly HOMEPAGE=https://github.com/illatillmods/plasma-always-floating-panel-patch
 
-# The upstream line we rewrite. If this ever stops matching, the patch is a no-op and the
-# script says so loudly rather than silently shipping a stale or half-patched package.
-readonly ANCHOR='property bool touchingWindowDirect: visibleWindowsModel.count > 0'
+# Markers proving each edit landed. If upstream ever moves out from under them the patch
+# is abandoned wholesale rather than half-applied.
 readonly PATCHED='property bool touchingWindowDirect: false'
+readonly ALIGNED='panel.thickness - root.outerFloatingPadding'
+readonly ALIGNED_COUNT=4
 
 readonly USER_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
 readonly DEST="$USER_DATA_HOME/plasma/shells/$PKG_ID"
@@ -95,7 +105,38 @@ restart_shell() {
 }
 
 is_patched() {
-	[[ -f "$DEST/$QML_REL" ]] && grep -Fq "$PATCHED" -- "$DEST/$QML_REL"
+	[[ -f "$DEST/$QML_REL" ]] &&
+		grep -Fq "$PATCHED" -- "$DEST/$QML_REL" &&
+		grep -Fq "$ALIGNED" -- "$DEST/$QML_REL"
+}
+
+# Rewrite Panel.qml in place. Every edit must land or the caller throws the file away, so
+# each one is verified at the end rather than trusted.
+patch_qml() {
+	local qml=$1
+
+	# Never de-float.
+	sed -i 's|^\( *\)property bool touchingWindowDirect: visibleWindowsModel\.count > 0$|\1// Pinned false so floatingnessTarget stays 1 and the panel never docks.\n\1property bool touchingWindowDirect: false|' -- "$qml"
+
+	# The floating gap on the screen-edge side. Animated, so it collapses to 0 when the panel
+	# is not floating and the stock geometry is left exactly as it was.
+	sed -i 's|^\( *\)readonly property int topFloatingPadding: \(.*\)$|\1readonly property int topFloatingPadding: \2\n\n\1// The floating gap on the screen-edge side of the panel.\n\1readonly property int outerFloatingPadding: verticalPanel\n\1    ? (rightEdge ? rightFloatingPadding : leftFloatingPadding)\n\1    : (bottomEdge ? bottomFloatingPadding : topFloatingPadding)|' -- "$qml"
+
+	# Keep the background pinned to the screen-edge side instead of letting it ride inwards
+	# as it floats, so its inner edge does not move.
+	sed -i 's| \* (1 - root\.floatingness)||g' -- "$qml"
+
+	# Take the gap out of the drawn thickness. Applies to both the background and the applet
+	# area, which is centred on it.
+	sed -i \
+		-e 's|? panel\.thickness :|? panel.thickness - root.outerFloatingPadding :|g' \
+		-e 's|: panel\.thickness$|: panel.thickness - root.outerFloatingPadding|g' \
+		-- "$qml"
+
+	grep -Fq "$PATCHED" -- "$qml" &&
+		grep -Fq 'readonly property int outerFloatingPadding:' -- "$qml" &&
+		! grep -Fq '(1 - root.floatingness)' -- "$qml" &&
+		[[ $(grep -Fc "$ALIGNED" -- "$qml") -eq $ALIGNED_COUNT ]]
 }
 
 # Build a fresh patched copy and swap it into place. Returns 0 if the patch applied,
@@ -117,20 +158,15 @@ build_override() {
 	local qml="$staging/$QML_REL"
 	[[ -f $qml ]] || die "$QML_REL missing from $src -- refusing to install a broken override"
 
-	if grep -Fq "$ANCHOR" -- "$qml"; then
-		sed -i \
-			's|^\( *\)property bool touchingWindowDirect: visibleWindowsModel\.count > 0$|\1// Patched by plasma-always-floating-panel-patch -- see '"$HOMEPAGE"'\n\1// Upstream binds this to `visibleWindowsModel.count > 0`, which docks the panel\n\1// flush whenever a window touches it. Pinned false to keep floatingnessTarget at 1.\n\1property bool touchingWindowDirect: false|' \
-			-- "$qml"
-	fi
-
-	if ! grep -Fq "$PATCHED" -- "$qml"; then
+	patch_qml "$qml" || {
 		rc=1
-		warn "the upstream anchor line no longer matches:"
-		warn "  $ANCHOR"
-		warn "installing a clean UNPATCHED override; panels will dock on maximize as usual."
+		warn "Panel.qml no longer matches what this patch expects."
+		warn "installing a clean UNPATCHED override; the panel behaves as it does by default."
 		warn "this usually means Plasma refactored Panel.qml -- please report it at:"
 		warn "  $HOMEPAGE/issues"
-	fi
+		# All-or-nothing: restore the single file we touch, never ship a half-patch.
+		cp -a --remove-destination -- "$src/$QML_REL" "$qml"
+	}
 
 	printf '%s\n' \
 		"# Generated by $PROG. Do not edit; it is overwritten on every refresh." \
