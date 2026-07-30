@@ -22,14 +22,14 @@ git clone https://github.com/illatillmods/plasma-always-floating-panel-patch.git
 That patches, enables the update hook, and restarts the shell. **No root required.** The clone
 is disposable afterwards — the script installs itself to `~/.local/bin`.
 
-Because the floating gap is now carved out of the panel's own thickness, `thickness` describes
-the panel's whole footprint, gap included — so the visible bar starts out that much thinner. Add
-the gap back once (8px with the default theme) to get the exact size you had before, with the
-windows giving up those pixels instead:
+Your panels keep the size they had. Since the gap now comes out of the panel's own thickness,
+`install` grows each floating panel's thickness by the gap to compensate — the visible bar is
+unchanged and the extra reserved space is what pulls maximized windows back to the panel's edge.
+The amount is recorded and handed back on `uninstall`.
 
-```sh
-qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'panels().forEach(function(p){ p.height += 8 })'
-```
+If your theme's gap isn't 8px, set `PLASMA_FLOATING_GAP` before installing. If you add a panel
+later, or plasmashell wasn't running at install time, run `plasma-always-floating-panel-patch
+adjust`.
 
 Your panel needs **Floating** already enabled (right-click panel → Show Panel Configuration).
 This changes *when* it floats, not *whether* it can.
@@ -87,8 +87,12 @@ and warns loudly rather than leaving a stale one behind — you lose the gap, no
 
 - It shadows the entire shell package (~60 files). The refresh unit keeps it in sync, but that
   is a real maintenance surface.
-- `thickness` changes meaning to include the floating gap, so the visible bar is `thickness - gap`
-  until you add the gap back (see Install).
+- `thickness` changes meaning to include the floating gap, so the visible bar is `thickness - gap`.
+  `install` adjusts your panels for this and `uninstall` undoes it, but the number you see in the
+  panel settings dialog is now the whole footprint rather than the bar.
+- Growing the panels edits your panel configuration. It is recorded in
+  `~/.local/state/plasma-always-floating-panel-patch/thickness` and subtracted back on uninstall,
+  so a thickness you change yourself in the meantime survives.
 - Plasma warns that on X11 with an NVIDIA GPU, floating panels plus adaptive opacity hurt window
   drag performance. That is upstream's warning about floating panels generally, not this patch.
 
