@@ -10,6 +10,11 @@ It also makes maximized windows end exactly at the panel's edge. Plasma reserves
 `thickness` but draws a floating panel offset inwards by the gap, so the panel overhangs the
 reserved area and covers the last few pixels of any maximized window. This lines the two up.
 
+Dragging and resizing benefit for free: KWin's border snap zone pulls windows towards the work
+area boundary, which is now the panel's visible edge rather than a line hidden underneath it. No
+extra configuration — panels are docks, so they are never candidates for window-to-window
+snapping, and the border snap zone is the only thing that reaches them.
+
 Upstream declined the feature: [bug 462838][bug] is *RESOLVED INTENTIONAL*, so there will not be
 a setting for it.
 
