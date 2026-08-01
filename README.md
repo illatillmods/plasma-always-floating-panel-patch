@@ -10,10 +10,10 @@ It also makes maximized windows end exactly at the panel's edge. Plasma reserves
 `thickness` but draws a floating panel offset inwards by the gap, so the panel overhangs the
 reserved area and covers the last few pixels of any maximized window. This lines the two up.
 
-Dragging and resizing benefit for free: KWin's border snap zone pulls windows towards the work
-area boundary, which is now the panel's visible edge rather than a line hidden underneath it. No
-extra configuration — panels are docks, so they are never candidates for window-to-window
-snapping, and the border snap zone is the only thing that reaches them.
+Dragging benefits from KWin's border snap zone, which now ends at the panel's visible edge rather
+than a line hidden underneath it. KWin's resize path can choose the wrong work area on a
+multi-monitor layout, so `install` also enables a small KWin script that applies the same border
+snap to the actively resized edges using the correct screen.
 
 Upstream declined the feature: [bug 462838][bug] is *RESOLVED INTENTIONAL*, so there will not be
 a setting for it.
@@ -24,8 +24,9 @@ a setting for it.
 git clone https://github.com/illatillmods/plasma-always-floating-panel-patch.git && ./plasma-always-floating-panel-patch/plasma-always-floating-panel-patch install
 ```
 
-That patches, enables the update hook, and restarts the shell. **No root required.** The clone
-is disposable afterwards — the script installs itself to `~/.local/bin`.
+That patches, enables the resize-snap workaround and update hook, and restarts the shell. **No
+root required.** The clone is disposable afterwards — the script installs itself to
+`~/.local/bin`.
 
 Your panels keep the size they had. Since the gap now comes out of the panel's own thickness,
 `install` grows each floating panel's thickness by the gap to compensate — the visible bar is
@@ -70,6 +71,10 @@ is taken out of the drawn thickness instead of hanging over the reserved area:
 
 `outerFloatingPadding` is added by the patch and collapses to `0` when the panel is not floating,
 leaving the stock geometry untouched in that state. The applet area is adjusted to match.
+
+For interactive resizing, the bundled KWin script watches only the edges being resized and snaps
+them to that screen's `MaximizeArea` using KWin's configured border snap zone. This works around
+[KWin bug 453560][resize-bug]; moving remains entirely native.
 
 The patch is applied to a **copy** of the shell package in
 `~/.local/share/plasma/shells/org.kde.plasma.desktop/`. KPackage prefers `$XDG_DATA_HOME` over
@@ -121,6 +126,7 @@ is not distro-specific and should hold across Plasma 6.x; reports from other set
 [GPL-2.0-or-later](LICENSE), matching `Panel.qml` upstream, from which the patched line derives.
 
 [bug]: https://bugs.kde.org/show_bug.cgi?id=462838
+[resize-bug]: https://bugs.kde.org/show_bug.cgi?id=453560
 [colorizer]: https://github.com/luisbocanegra/plasma-panel-colorizer
 [tilegaps]: https://github.com/nclarius/tile-gaps
 [issues]: https://github.com/illatillmods/plasma-always-floating-panel-patch/issues

@@ -31,6 +31,11 @@ readonly PKG_ID=org.kde.plasma.desktop
 readonly QML_REL=contents/views/Panel.qml
 readonly STAMP=.plasma-always-floating-panel-patch
 readonly HOMEPAGE=https://github.com/illatillmods/plasma-always-floating-panel-patch
+readonly KWIN_SCRIPT_ID=plasma-always-floating-panel-resize-snap
+readonly KWIN_SCRIPT_DIR=kwin-resize-snap
+
+SOURCE_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+readonly SOURCE_DIR
 
 # Markers proving each edit landed. If upstream ever moves out from under them the patch
 # is abandoned wholesale rather than half-applied.
@@ -79,6 +84,9 @@ bar keeps its size while maximized windows stop at the panel's edge. The amount 
 recorded and given back on uninstall. Set PLASMA_FLOATING_GAP if your theme's gap is
 not ${FLOATING_GAP}px.
 
+install also enables a small KWin script that keeps resize snapping on the correct
+screen in multi-monitor layouts.
+
 install and uninstall restart plasmashell so the change takes effect right away.
 Pass --no-restart to skip that and do it yourself:
   systemctl --user restart plasma-plasmashell.service
@@ -113,6 +121,69 @@ plasma_eval() {
 		return 1
 	done
 	return 1
+}
+
+kwin_call() {
+	local c
+	for c in qdbus6 qdbus-qt6 qdbus; do
+		command -v "$c" >/dev/null 2>&1 || continue
+		"$c" org.kde.KWin "$@"
+		return
+	done
+	return 1
+}
+
+resize_snap_installed() {
+	command -v kpackagetool6 >/dev/null 2>&1 &&
+		kpackagetool6 --type KWin/Script --show "$KWIN_SCRIPT_ID" >/dev/null 2>&1
+}
+
+install_resize_snap() {
+	command -v kpackagetool6 >/dev/null 2>&1 ||
+		die "kpackagetool6 not found; cannot install the resize-snap workaround"
+	command -v kwriteconfig6 >/dev/null 2>&1 ||
+		die "kwriteconfig6 not found; cannot enable the resize-snap workaround"
+
+	local src="$SOURCE_DIR/$KWIN_SCRIPT_DIR"
+	if [[ -d $src ]]; then
+		# Drop the running copy before an upgrade so KWin reads the new file.
+		kwin_call /Scripting org.kde.kwin.Scripting.unloadScript "$KWIN_SCRIPT_ID" \
+			>/dev/null 2>&1 || true
+		if resize_snap_installed; then
+			kpackagetool6 --type KWin/Script --upgrade "$src" >/dev/null
+		else
+			kpackagetool6 --type KWin/Script --install "$src" >/dev/null
+		fi
+	elif ! resize_snap_installed; then
+		die "$KWIN_SCRIPT_DIR is missing; run install from a fresh clone of $HOMEPAGE"
+	fi
+
+	kwriteconfig6 --file kwinrc --group Plugins --key "${KWIN_SCRIPT_ID}Enabled" \
+		--type bool true
+	if kwin_call /Scripting org.kde.kwin.Scripting.start >/dev/null 2>&1; then
+		local running
+		running=$(kwin_call /Scripting org.kde.kwin.Scripting.isScriptLoaded \
+			"$KWIN_SCRIPT_ID" 2>/dev/null || true)
+		if [[ $running == true ]]; then
+			log "enabled resize snapping at the panel edge"
+		else
+			warn "the resize-snap script was installed but KWin did not load it"
+		fi
+	else
+		warn "KWin is not reachable; resize snapping will load at the next login"
+	fi
+}
+
+remove_resize_snap() {
+	kwin_call /Scripting org.kde.kwin.Scripting.unloadScript "$KWIN_SCRIPT_ID" \
+		>/dev/null 2>&1 || true
+	if resize_snap_installed; then
+		kpackagetool6 --type KWin/Script --remove "$KWIN_SCRIPT_ID" >/dev/null ||
+			warn "could not remove the KWin resize-snap script"
+	fi
+	if command -v kwriteconfig6 >/dev/null 2>&1; then
+		kwriteconfig6 --file kwinrc --group Plugins --key "${KWIN_SCRIPT_ID}Enabled" --delete
+	fi
 }
 
 # List floating panels as "id:thickness" tokens. Plasma concatenates successive print() calls
@@ -325,6 +396,7 @@ EOF
 	fi
 
 	grow_panels
+	install_resize_snap
 	restart_shell
 	log "done"
 }
@@ -345,6 +417,7 @@ cmd_refresh() {
 
 cmd_uninstall() {
 	shrink_panels
+	remove_resize_snap
 
 	if command -v systemctl >/dev/null 2>&1 && [[ -f "$UNIT_DIR/$UNIT_NAME" ]]; then
 		systemctl --user disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
@@ -399,6 +472,19 @@ cmd_status() {
 		printf 'kpackage uses  : %s\n' \
 			"$(kpackagetool6 --type Plasma/Shell --show "$PKG_ID" 2>/dev/null | awk -F': *' '/Path/{print $2; exit}')"
 	fi
+
+	local resize_snap=not-installed enabled=unknown running=not-running
+	if resize_snap_installed; then
+		resize_snap=installed
+		if command -v kreadconfig6 >/dev/null 2>&1; then
+			enabled=$(kreadconfig6 --file kwinrc --group Plugins \
+				--key "${KWIN_SCRIPT_ID}Enabled" --default false)
+		fi
+		running=$(kwin_call /Scripting org.kde.kwin.Scripting.isScriptLoaded \
+			"$KWIN_SCRIPT_ID" 2>/dev/null || echo unknown)
+	fi
+	printf 'resize snap    : %s, enabled=%s, running=%s\n' \
+		"$resize_snap" "$enabled" "$running"
 }
 
 main() {

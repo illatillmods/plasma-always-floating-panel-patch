@@ -1,0 +1,12 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Description": "Keep resize snapping on the correct screen in multi-monitor layouts",
+        "EnabledByDefault": false,
+        "Id": "plasma-always-floating-panel-resize-snap",
+        "License": "GPL-2.0-or-later",
+        "Name": "Floating Panel Resize Snap",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "javascript"
+}
