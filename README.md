@@ -72,9 +72,12 @@ is taken out of the drawn thickness instead of hanging over the reserved area:
 `outerFloatingPadding` is added by the patch and collapses to `0` when the panel is not floating,
 leaving the stock geometry untouched in that state. The applet area is adjusted to match.
 
-For interactive resizing, the bundled KWin script watches only the edges being resized and snaps
-them to that screen's `MaximizeArea` using KWin's configured border snap zone. This works around
-[KWin bug 453560][resize-bug]; moving remains entirely native.
+For interactive resizing, the installer materializes an embedded KWin script that watches only
+the edges being resized and snaps them to that screen's `MaximizeArea` using KWin's configured
+border snap zone. It creates KWin's required package tree temporarily, feeds it to
+`kpackagetool6`, then removes the staging tree; the repo's implementation remains one
+self-contained executable. This works around [KWin bug 453560][resize-bug]; moving remains
+entirely native.
 
 The patch is applied to a **copy** of the shell package in
 `~/.local/share/plasma/shells/org.kde.plasma.desktop/`. KPackage prefers `$XDG_DATA_HOME` over

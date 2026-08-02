@@ -7,9 +7,11 @@ override and a narrowly scoped KWin resize workaround.
 
 - Never modify `/usr` or require root. Patch a fresh copy of the current system
   `org.kde.plasma.desktop` package under the user's data directory.
-- Repository source is `plasma-always-floating-panel-patch` and
-  `kwin-resize-snap/`. Installed overrides, units, cached QML, and thickness
-  state are generated/user state.
+- Repository implementation is the single self-contained
+  `plasma-always-floating-panel-patch` executable. Its embedded KWin payload is
+  materialized as a temporary package only while `kpackagetool6` consumes it.
+  Installed overrides, scripts, units, cached QML, and thickness state are
+  generated/user state.
 - Patch application is all-or-nothing. Every marker and expected count must
   match. If current `Panel.qml` drifts, install a clean unpatched copy and warn;
   never retain a stale or partially patched override.
@@ -28,8 +30,8 @@ override and a narrowly scoped KWin resize workaround.
 
 ```bash
 bash -n plasma-always-floating-panel-patch
-node --check kwin-resize-snap/contents/code/main.js
-jq empty kwin-resize-snap/metadata.json
+sed -n "/<<'KWIN_JAVASCRIPT'/,/^KWIN_JAVASCRIPT$/p" plasma-always-floating-panel-patch | sed '1d;$d' | node --check -
+sed -n "/<<'KWIN_METADATA'/,/^KWIN_METADATA$/p" plasma-always-floating-panel-patch | sed '1d;$d' | jq empty
 ./plasma-always-floating-panel-patch help
 ```
 
