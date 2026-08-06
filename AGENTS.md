@@ -35,6 +35,6 @@ sed -n "/<<'KWIN_METADATA'/,/^KWIN_METADATA$/p" plasma-always-floating-panel-pat
 ./plasma-always-floating-panel-patch help
 ```
 
-Behavioral changes also require an authorized install → status → uninstall
+Behavioral changes should be verified with an install → status → uninstall
 round-trip in a disposable Plasma user session, including upstream-drift and
 pre-existing-override failure cases.
